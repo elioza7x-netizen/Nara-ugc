@@ -1,0 +1,226 @@
+--[[
+    Auto Daily + Auto UGC (Force Remote Version)
+    Tidak bergantung pada DailyController / UgcController internal API
+    Langsung scan RemoteEvent di ReplicatedStorage dan fire
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+-- Tunggu game siap
+if ReplicatedStorage:GetAttribute("GameReady") ~= true then
+    ReplicatedStorage:GetAttributeChangedSignal("GameReady"):Wait()
+end
+
+local Overture = require(ReplicatedStorage:WaitForChild("Overture"))
+
+-- ============================================================
+-- CORE: Cari RemoteEvent berdasarkan nama (tidak bergantung pada Overture:GetRemoteEvent)
+-- ============================================================
+local function findRemote(name)
+    -- Cari di seluruh ReplicatedStorage
+    for _, desc in ipairs(ReplicatedStorage:GetDescendants()) do
+        if desc:IsA("RemoteEvent") and desc.Name == name then
+            return desc
+        end
+    end
+    -- Fallback: cari berdasarkan nama yang mengandung keyword
+    for _, desc in ipairs(ReplicatedStorage:GetDescendants()) do
+        if desc:IsA("RemoteEvent") then
+            local n = desc.Name:lower()
+            if n:find(name:lower()) then
+                return desc
+            end
+        end
+    end
+    return nil
+end
+
+local function fireRemote(name, ...)
+    local remote = findRemote(name)
+    if remote then
+        pcall(function()
+            remote:FireServer(...)
+        end)
+        return true
+    end
+    return false
+end
+
+-- ============================================================
+-- AUTO UGC: Berdasarkan kode dekompilasi, remote yang pasti ada
+-- ============================================================
+local UGC_CLAIM_NAME = "UGC_CLAIM"
+local UGC_REQUEST_NAME = "UGC_REQUEST"
+
+local function autoUgcClaim()
+    -- Coba kirim kedua jenis klaim
+    -- Berdasarkan kode dekompilasi: UgcRules.KINDS.CONDITIONS dan RATING
+    -- Tetapi kita tidak tahu nilai string sebenarnya, coba beberapa kemungkinan
+    local kinds = {"conditions", "rating", "Conditions", "Rating", "CONDITIONS", "RATING"}
+
+    for _, kind in ipairs(kinds) do
+        if fireRemote(UGC_CLAIM_NAME, kind) then
+            print("[AutoUGC] Fire UGC_CLAIM with:", kind)
+        end
+    end
+end
+
+local function autoUgcRequest()
+    fireRemote(UGC_REQUEST_NAME)
+end
+
+-- ============================================================
+-- AUTO DAILY: Cari remote yang mengandung keyword daily/quest/mission/claim
+-- ============================================================
+local function autoDailyForce()
+    local keywords = {"daily", "quest", "mission", "claim", "reward", "task"}
+    local fired = 0
+
+    for _, desc in ipairs(ReplicatedStorage:GetDescendants()) do
+        if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+            local name = desc.Name:lower()
+            for _, kw in ipairs(keywords) do
+                if name:find(kw) then
+                    pcall(function()
+                        if desc:IsA("RemoteEvent") then
+                            desc:FireServer()
+                        else
+                            desc:InvokeServer()
+                        end
+                    end)
+                    fired += 1
+                    print("[AutoDaily] Fired:", desc.Name, desc.ClassName)
+                    break
+                end
+            end
+        end
+    end
+
+    return fired
+end
+
+-- ============================================================
+-- LOOP
+-- ============================================================
+local Running = false
+local AutoUGC = true
+local AutoDaily = true
+local Delay = 2
+
+local function mainLoop()
+    while Running do
+        if AutoUGC then
+            autoUgcRequest()
+            task.wait(Delay)
+            autoUgcClaim()
+            task.wait(Delay)
+        end
+
+        if AutoDaily then
+            local n = autoDailyForce()
+            if n > 0 then
+                print("[AutoDaily] Fired", n, "remotes")
+            end
+        end
+
+        task.wait(Delay)
+    end
+end
+
+-- ============================================================
+-- UI RGB (ringkas)
+-- ============================================================
+local function rgb()
+    local t = tick() * 0.5
+    return Color3.fromRGB(
+        math.floor(math.abs(math.sin(t)) * 255),
+        math.floor(math.abs(math.sin(t + 2.094)) * 255),
+        math.floor(math.abs(math.sin(t + 4.188)) * 255)
+    )
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "NaraForceAuto"
+gui.ResetOnSpawn = false
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 280, 0, 200)
+frame.Position = UDim2.new(0, 20, 0.5, -100)
+frame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Thickness = 2
+stroke.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 36)
+title.BackgroundTransparency = 1
+title.Text = "FORCE AUTO by nara"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Parent = frame
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(1, -20, 0, 40)
+btn.Position = UDim2.new(0, 10, 0, 45)
+btn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+btn.Text = "▶ START"
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 14
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.BorderSizePixel = 0
+btn.Parent = frame
+local c2 = Instance.new("UICorner"); c2.CornerRadius = UDim.new(0, 8); c2.Parent = btn
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -20, 0, 80)
+status.Position = UDim2.new(0, 10, 0, 95)
+status.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+status.BorderSizePixel = 0
+status.Font = Enum.Font.Gotham
+status.TextSize = 11
+status.TextColor3 = Color3.fromRGB(200, 200, 210)
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextYAlignment = Enum.TextYAlignment.Top
+status.Text = "Idle"
+status.Parent = frame
+local c3 = Instance.new("UICorner"); c3.CornerRadius = UDim.new(0, 6); c3.Parent = status
+
+btn.MouseButton1Click:Connect(function()
+    Running = not Running
+    if Running then
+        btn.Text = "■ STOP"
+        btn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+        task.spawn(mainLoop)
+    else
+        btn.Text = "▶ START"
+        btn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+    end
+end)
+
+task.spawn(function()
+    while gui.Parent do
+        stroke.Color = rgb()
+        title.TextColor3 = rgb()
+        if Running then
+            status.Text = "Running...\nUGC: " .. tostring(AutoUGC) .. "\nDaily: " .. tostring(AutoDaily)
+        else
+            status.Text = "Stopped"
+        end
+        task.wait(0.1)
+    end
+end)
+
+print("[NaraForceAuto] Siap. Klik START.")
