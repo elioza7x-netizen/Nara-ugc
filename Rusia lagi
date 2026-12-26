@@ -1,0 +1,372 @@
+--[[
+    AUTO PLAY DAILY + UGC + AUTO CLAIM
+    RGB UI by nara
+    Compatible: game yang memakai Overture (UgcController / DailyController)
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+local Overture = require(ReplicatedStorage:WaitForChild("Overture"))
+
+-- Tunggu game siap (sama seperti ClientMain)
+if ReplicatedStorage:GetAttribute("GameReady") ~= true then
+    ReplicatedStorage:GetAttributeChangedSignal("GameReady"):Wait()
+end
+
+-- Library inti
+local UiConfig        = Overture:LoadLibrary("UiConfig")
+local RemoteNames     = Overture:LoadLibrary("RemoteNames")
+local UgcRules        = Overture:LoadLibrary("UgcRules")
+local FeatureConfig   = Overture:LoadLibrary("FeatureConfig")
+local UgcController   = Overture:LoadLibrary("UgcController")
+local DailyController = Overture:LoadLibrary("DailyController")
+local ClientMode      = Overture:LoadLibrary("ClientMode")
+local UiTools         = Overture:LoadLibrary("UiTools")
+
+-- ============================================================
+-- STATE
+-- ============================================================
+local State = {
+    Running        = false,
+    AutoDaily      = true,
+    AutoUgc        = true,
+    AutoClaimUgc   = true,
+    AutoClaimDaily = true,
+    Delay          = 1.5,      -- jeda antar aksi (detik)
+    LoopDelay      = 5,        -- jeda antar siklus (detik)
+}
+
+local Stats = {
+    DailyClaims = 0,
+    UgcClaims   = 0,
+    UgcRenders  = 0,
+    LastAction  = "-",
+}
+
+-- ============================================================
+-- HELPER: tunggu kondisi
+-- ============================================================
+local function waitFor(cond, timeout)
+    local t0 = os.clock()
+    timeout = timeout or 5
+    while os.clock() - t0 < timeout do
+        if cond() then return true end
+        task.wait(0.1)
+    end
+    return false
+end
+
+local function safeCall(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        warn("[AutoPlay] error:", err)
+    end
+    return ok
+end
+
+-- ============================================================
+-- AUTO CLAIM UGC (via remote UGC_CLAIM)
+-- ============================================================
+local function claimUgc(kind, key)
+    -- kind = UgcRules.KINDS.CONDITIONS / RATING
+    -- key  = "item" / "rating"
+    local ok = safeCall(function()
+        local remote = Overture:GetRemoteEvent(RemoteNames.UGC_CLAIM)
+        if remote then
+            remote:FireServer(kind)
+            Stats.UgcClaims += 1
+            Stats.LastAction = "UGC claim: " .. tostring(kind)
+        end
+    end)
+    return ok
+end
+
+-- ============================================================
+-- AUTO PLAY UGC
+-- ============================================================
+local function autoUgcCycle()
+    if not State.AutoUgc then return end
+
+    -- Buka menu UGC jika belum terbuka
+    if not UgcController.is_open() then
+        safeCall(function() UgcController.open() end)
+        task.wait(State.Delay)
+    end
+
+    if not UgcController.is_open() then
+        Stats.LastAction = "UGC menu gagal dibuka"
+        return
+    end
+
+    -- Minta state terbaru ke server
+    safeCall(function()
+        local req = Overture:GetRemoteEvent(RemoteNames.UGC_REQUEST)
+        if req then req:FireServer() end
+    end)
+    task.wait(State.Delay)
+
+    -- Auto claim UGC jika diaktifkan
+    if State.AutoClaimUgc then
+        local KINDS = UgcRules.KINDS
+
+        -- Claim kondisi (item)
+        safeCall(function()
+            local remote = Overture:GetRemoteEvent(RemoteNames.UGC_CLAIM)
+            if remote then
+                remote:FireServer(KINDS.CONDITIONS)
+                Stats.UgcClaims += 1
+                Stats.LastAction = "UGC claim CONDITIONS"
+            end
+        end)
+        task.wait(State.Delay)
+
+        -- Claim rating
+        safeCall(function()
+            local remote = Overture:GetRemoteEvent(RemoteNames.UGC_CLAIM)
+            if remote then
+                remote:FireServer(KINDS.RATING)
+                Stats.UgcClaims += 1
+                Stats.LastAction = "UGC claim RATING"
+            end
+        end)
+        task.wait(State.Delay)
+    end
+
+    Stats.UgcRenders += 1
+
+    -- Tutup menu UGC
+    safeCall(function() UgcController.close() end)
+    task.wait(State.Delay)
+end
+
+-- ============================================================
+-- AUTO PLAY DAILY
+-- ============================================================
+local function autoDailyCycle()
+    if not State.AutoDaily then return end
+
+    -- Buka menu daily
+    if not DailyController.is_open() then
+        safeCall(function() DailyController.open() end)
+        task.wait(State.Delay)
+    end
+
+    if not DailyController.is_open() then
+        Stats.LastAction = "Daily menu gagal dibuka"
+        return
+    end
+
+    -- Cari tombol klaim di GUI daily dan tekan
+    local gui = DailyController.gui
+    if gui then
+        for _, desc in ipairs(gui:GetDescendants()) do
+            if desc:IsA("TextButton") or desc:IsA("ImageButton") then
+                local name = desc.Name:lower()
+                local isClaim = (name:find("claim") or name:find("klaim") or name:find("ambil"))
+                if isClaim and desc.Visible and desc.Active ~= false then
+                    safeCall(function()
+                        desc:Activate()
+                        Stats.DailyClaims += 1
+                        Stats.LastAction = "Daily claim: " .. desc.Name
+                    end)
+                    task.wait(State.Delay)
+                end
+            end
+        end
+    end
+
+    -- Tutup menu daily
+    safeCall(function() DailyController.close() end)
+    task.wait(State.Delay)
+end
+
+-- ============================================================
+-- LOOP UTAMA
+-- ============================================================
+local function mainLoop()
+    while State.Running do
+        safeCall(autoUgcCycle)
+        task.wait(0.5)
+        safeCall(autoDailyCycle)
+        task.wait(State.LoopDelay)
+    end
+end
+
+-- ============================================================
+-- RGB UI
+-- ============================================================
+local function rgbColor(offset)
+    local t = (tick() * 0.5 + (offset or 0)) % 1
+    local r = math.floor(math.abs(math.sin(t * math.pi * 2)) * 255)
+    local g = math.floor(math.abs(math.sin((t + 0.33) * math.pi * 2)) * 255)
+    local b = math.floor(math.abs(math.sin((t + 0.66) * math.pi * 2)) * 255)
+    return Color3.fromRGB(r, g, b)
+end
+
+local function makeUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "NaraAutoPlay"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    local main = Instance.new("Frame")
+    main.Name = "Main"
+    main.Size = UDim2.new(0, 320, 0, 420)
+    main.Position = UDim2.new(0, 20, 0.5, -210)
+    main.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+    main.BorderSizePixel = 0
+    main.Active = true
+    main.Draggable = true
+    main.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 12)
+    corner.Parent = main
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = 2
+    stroke.Parent = main
+
+    -- Title
+    local title = Instance.new("TextLabel")
+    title.Name = "Title"
+    title.Size = UDim2.new(1, 0, 0, 40)
+    title.BackgroundTransparency = 1
+    title.Text = "AUTO PLAY by nara"
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 16
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.Parent = main
+
+    -- Toggle button
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Name = "StartStop"
+    toggleBtn.Size = UDim2.new(1, -20, 0, 44)
+    toggleBtn.Position = UDim2.new(0, 10, 0, 50)
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    toggleBtn.Text = "▶ START AUTO PLAY"
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 14
+    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.Parent = main
+    local c2 = Instance.new("UICorner"); c2.CornerRadius = UDim.new(0, 8); c2.Parent = toggleBtn
+
+    -- Toggle rows
+    local function makeToggle(name, y, initial, callback)
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, -20, 0, 30)
+        frame.Position = UDim2.new(0, 10, 0, y)
+        frame.BackgroundTransparency = 1
+        frame.Parent = main
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.7, 0, 1, 0)
+        label.BackgroundTransparency = 1
+        label.Text = name
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 13
+        label.TextColor3 = Color3.fromRGB(200, 200, 210)
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 60, 1, 0)
+        btn.Position = UDim2.new(1, -60, 0, 0)
+        btn.BackgroundColor3 = initial and Color3.fromRGB(50, 200, 100) or Color3.fromRGB(60, 60, 70)
+        btn.Text = initial and "ON" or "OFF"
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 12
+        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        btn.BorderSizePixel = 0
+        btn.Parent = frame
+        local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 6); cc.Parent = btn
+
+        btn.MouseButton1Click:Connect(function()
+            local new = not callback.get()
+            callback.set(new)
+            btn.BackgroundColor3 = new and Color3.fromRGB(50, 200, 100) or Color3.fromRGB(60, 60, 70)
+            btn.Text = new and "ON" or "OFF"
+        end)
+
+        return btn
+    end
+
+    makeToggle("Auto Daily", 110, State.AutoDaily, {
+        get = function() return State.AutoDaily end,
+        set = function(v) State.AutoDaily = v end,
+    })
+    makeToggle("Auto UGC", 150, State.AutoUgc, {
+        get = function() return State.AutoUgc end,
+        set = function(v) State.AutoUgc = v end,
+    })
+    makeToggle("Auto Claim UGC", 190, State.AutoClaimUgc, {
+        get = function() return State.AutoClaimUgc end,
+        set = function(v) State.AutoClaimUgc = v end,
+    })
+    makeToggle("Auto Claim Daily", 230, State.AutoClaimDaily, {
+        get = function() return State.AutoClaimDaily end,
+        set = function(v) State.AutoClaimDaily = v end,
+    })
+
+    -- Stats
+    local stats = Instance.new("TextLabel")
+    stats.Name = "Stats"
+    stats.Size = UDim2.new(1, -20, 0, 90)
+    stats.Position = UDim2.new(0, 10, 0, 270)
+    stats.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+    stats.BorderSizePixel = 0
+    stats.Font = Enum.Font.Gotham
+    stats.TextSize = 12
+    stats.TextColor3 = Color3.fromRGB(200, 200, 210)
+    stats.TextXAlignment = Enum.TextXAlignment.Left
+    stats.TextYAlignment = Enum.TextYAlignment.Top
+    stats.Text = "Stats"
+    stats.Parent = main
+    local c3 = Instance.new("UICorner"); c3.CornerRadius = UDim.new(0, 8); c3.Parent = stats
+
+    -- Start/Stop logic
+    toggleBtn.MouseButton1Click:Connect(function()
+        State.Running = not State.Running
+        if State.Running then
+            toggleBtn.Text = "■ STOP AUTO PLAY"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+            task.spawn(mainLoop)
+        else
+            toggleBtn.Text = "▶ START AUTO PLAY"
+            toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+        end
+    end)
+
+    -- RGB updater
+    task.spawn(function()
+        while gui.Parent do
+            local c = rgbColor(0)
+            stroke.Color = c
+            title.TextColor3 = c
+            stats.Text = string.format(
+                "Daily claims: %d\nUGC claims: %d\nUGC cycles: %d\nLast: %s",
+                Stats.DailyClaims,
+                Stats.UgcClaims,
+                Stats.UgcRenders,
+                Stats.LastAction
+            )
+            task.wait(0.05)
+        end
+    end)
+
+    return gui
+end
+
+-- ============================================================
+-- INIT
+-- ============================================================
+if not FeatureConfig.daily_tasks then
+    warn("[AutoPlay] FeatureConfig.daily_tasks = false, script tetap jalan tapi daily mungkin tidak tersedia")
+end
+
+makeUI()
+print("[AutoPlay by nara] UI siap. Tekan START untuk mulai.")
