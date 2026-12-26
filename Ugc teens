@@ -1,0 +1,441 @@
+-- ClientMain (Versi Auto Remote - Overture)
+-- Fitur: Auto Daily Quest, Auto UGC Quest, Auto Claim UGC, Anti AFK, Nara UI
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Overture = require(ReplicatedStorage:WaitForChild("Overture"))
+
+if ReplicatedStorage:GetAttribute("GameReady") ~= true then
+    ReplicatedStorage:GetAttributeChangedSignal("GameReady"):Wait()
+end
+
+Overture:LoadLibrary("CatalogRules").include_test_skins(
+    Overture:LoadLibrary("CatalogConfig"),
+    Overture:LoadLibrary("FeatureConfig").catalog_test_skins == true
+)
+
+-- ============================================================
+-- LOAD LIBRARY ORIGINAL (WAJIB, JANGAN DIHAPUS)
+-- ============================================================
+local libraryList = {
+    "ClientState", "AccessController", "HudController", "ShootController",
+    "DesktopController", "ShopController", "BodyController", "WardrobeController",
+    "SocialController", "PhoneController", "HouseController", "EquipmentController",
+    "StatusController", "NameplateController", "RatingController", "PromoController",
+    "PublicProfileController", "GuestController", "GateFx", "BuildController",
+    "BuildUi", "TycoonController", "OnboardingController", "WeekRewardController",
+    "DailyController", "UgcController", "SnowController", "SprintController",
+    "StoreShowcase", "SeatPrompts", "StudioFocus", "SettingsController",
+    "PromptPlate", "DevController",
+}
+
+for _, libName in ipairs(libraryList) do
+    local ok, lib = pcall(function()
+        return Overture:LoadLibrary(libName)
+    end)
+    if not ok then
+        warn("[ClientMain] gagal load library:", libName, lib)
+        continue
+    end
+    if type(lib) == "table" and type(lib.init) == "function" then
+        local initOk, initErr = pcall(lib.init)
+        if not initOk then
+            warn("[ClientMain] "..libName..".init() error:", initErr)
+        end
+    end
+end
+
+print("[ClientMain] client loaded ✅")
+
+-- ============================================================
+-- KONFIGURASI AUTO
+-- ============================================================
+local Config = {
+    AutoDaily    = true,   -- Auto klaim daily quest
+    AutoUgc      = true,   -- Auto klaim UGC quest
+    AntiAFK      = true,   -- Anti AFK
+
+    DailyDelay   = 10,     -- detik antar klaim daily
+    UgcDelay     = 15,     -- detik antar klaim UGC
+    AfkDelay     = 60,     -- detik antar anti AFK
+}
+
+-- ============================================================
+-- AMBIL REMOTES
+-- ============================================================
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+if not Remotes then
+    warn("[Auto] Folder 'Remotes' tidak ditemukan!")
+end
+
+local function getRemote(name)
+    if not Remotes then return nil end
+    local r = Remotes:FindFirstChild(name)
+    if r then return r end
+    -- cari case-insensitive
+    for _, child in ipairs(Remotes:GetChildren()) do
+        if child.Name:lower() == name:lower() then
+            return child
+        end
+    end
+    return nil
+end
+
+-- Remote daily quest (confirmed dari source)
+local ClaimDailyRemote = getRemote("ClaimDailyQuest")
+
+-- Remote UGC (coba beberapa kemungkinan nama)
+local ClaimUgcRemote = getRemote("ClaimUGC")
+    or getRemote("ClaimUgc")
+    or getRemote("UGCClaim")
+    or getRemote("ClaimUGCReward")
+
+-- ============================================================
+-- HELPER
+-- ============================================================
+local function fireRemote(remote, label)
+    if not remote then
+        -- warn("[Auto] Remote tidak ada:", label)
+        return false
+    end
+    local ok, err = pcall(function()
+        if remote:IsA("RemoteEvent") then
+            remote:FireServer()
+        elseif remote:IsA("RemoteFunction") then
+            remote:InvokeServer()
+        end
+    end)
+    if not ok then
+        warn("[Auto] Gagal fire "..label..":", err)
+    end
+    return ok
+end
+
+-- ============================================================
+-- AUTO DAILY QUEST (via Remote)
+-- ============================================================
+local function runAutoDaily()
+    if not Config.AutoDaily then return end
+
+    if ClaimDailyRemote then
+        fireRemote(ClaimDailyRemote, "ClaimDailyQuest")
+    else
+        -- fallback: coba method di DailyController
+        local DailyController = Overture:LoadLibrary("DailyController")
+        if type(DailyController) == "table" then
+            for name, fn in pairs(DailyController) do
+                if type(fn) == "function" then
+                    local low = name:lower()
+                    if low:find("claim") or low:find("complete") then
+                        pcall(fn)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- AUTO UGC QUEST + CLAIM UGC
+-- ============================================================
+local function runAutoUgc()
+    if not Config.AutoUgc then return end
+
+    if ClaimUgcRemote then
+        fireRemote(ClaimUgcRemote, "ClaimUGC")
+    end
+
+    -- Fallback via UgcController
+    local UgcController = Overture:LoadLibrary("UgcController")
+    if type(UgcController) == "table" then
+        for name, fn in pairs(UgcController) do
+            if type(fn) == "function" then
+                local low = name:lower()
+                if low:find("claim") or low:find("reward") or low:find("collect") then
+                    pcall(fn)
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- ANTI AFK
+-- ============================================================
+local function runAntiAfk()
+    if not Config.AntiAFK then return end
+
+    -- VirtualUser: cegah idle kick
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton1(Vector2.new(0, 0))
+    end)
+
+    -- Reset idle flag
+    pcall(function()
+        LocalPlayer.Idled:Connect(function()
+            if Config.AntiAFK then
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton1(Vector2.new(0, 0))
+            end
+        end)
+    end)
+end
+
+-- ============================================================
+-- LOOP AUTO
+-- ============================================================
+task.spawn(function()
+    while task.wait(Config.DailyDelay) do
+        runAutoDaily()
+    end
+end)
+
+task.spawn(function()
+    while task.wait(Config.UgcDelay) do
+        runAutoUgc()
+    end
+end)
+
+task.spawn(function()
+    while task.wait(Config.AfkDelay) do
+        runAntiAfk()
+    end
+end)
+
+-- ============================================================
+-- NARA UI (Keren & Fungsional)
+-- ============================================================
+local function createNaraUI()
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "NaraOvertureUI"
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+    -- Main Frame
+    local Main = Instance.new("Frame")
+    Main.Name = "Main"
+    Main.Size = UDim2.new(0, 340, 0, 440)
+    Main.Position = UDim2.new(0.5, -170, 0.5, -220)
+    Main.BackgroundColor3 = Color3.fromRGB(16, 16, 28)
+    Main.BorderSizePixel = 0
+    Main.ClipsDescendants = true
+    Main.Parent = ScreenGui
+
+    local MainCorner = Instance.new("UICorner")
+    MainCorner.CornerRadius = UDim.new(0, 16)
+    MainCorner.Parent = Main
+
+    local MainStroke = Instance.new("UIStroke")
+    MainStroke.Color = Color3.fromRGB(130, 90, 255)
+    MainStroke.Thickness = 1.5
+    MainStroke.Transparency = 0.25
+    MainStroke.Parent = Main
+
+    local MainGradient = Instance.new("UIGradient")
+    MainGradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(32, 24, 60)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(14, 14, 24)),
+    })
+    MainGradient.Rotation = 45
+    MainGradient.Parent = Main
+
+    -- Title Bar
+    local TitleBar = Instance.new("Frame")
+    TitleBar.Name = "TitleBar"
+    TitleBar.Size = UDim2.new(1, 0, 0, 52)
+    TitleBar.BackgroundColor3 = Color3.fromRGB(24, 20, 46)
+    TitleBar.BorderSizePixel = 0
+    TitleBar.Parent = Main
+
+    local TitleBarCorner = Instance.new("UICorner")
+    TitleBarCorner.CornerRadius = UDim.new(0, 16)
+    TitleBarCorner.Parent = TitleBar
+
+    local Title = Instance.new("TextLabel")
+    Title.Size = UDim2.new(1, -70, 1, 0)
+    Title.Position = UDim2.new(0, 20, 0, 0)
+    Title.BackgroundTransparency = 1
+    Title.Text = "⚡ NARA AUTO ⚡"
+    Title.TextColor3 = Color3.fromRGB(200, 180, 255)
+    Title.TextSize = 18
+    Title.Font = Enum.Font.GothamBold
+    Title.TextXAlignment = Enum.TextXAlignment.Left
+    Title.Parent = TitleBar
+
+    -- Minimize Button
+    local MinBtn = Instance.new("TextButton")
+    MinBtn.Size = UDim2.new(0, 36, 0, 36)
+    MinBtn.Position = UDim2.new(1, -46, 0, 8)
+    MinBtn.BackgroundColor3 = Color3.fromRGB(55, 40, 105)
+    MinBtn.Text = "—"
+    MinBtn.TextColor3 = Color3.fromRGB(220, 200, 255)
+    MinBtn.TextSize = 18
+    MinBtn.Font = Enum.Font.GothamBold
+    MinBtn.AutoButtonColor = false
+    MinBtn.Parent = TitleBar
+
+    local MinCorner = Instance.new("UICorner")
+    MinCorner.CornerRadius = UDim.new(0, 8)
+    MinCorner.Parent = MinBtn
+
+    -- Scroll
+    local Scroll = Instance.new("ScrollingFrame")
+    Scroll.Name = "Scroll"
+    Scroll.Size = UDim2.new(1, -20, 1, -72)
+    Scroll.Position = UDim2.new(0, 10, 0, 62)
+    Scroll.BackgroundTransparency = 1
+    Scroll.BorderSizePixel = 0
+    Scroll.ScrollBarThickness = 4
+    Scroll.ScrollBarImageColor3 = Color3.fromRGB(130, 90, 255)
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, 340)
+    Scroll.Parent = Main
+
+    local Layout = Instance.new("UIListLayout")
+    Layout.Padding = UDim.new(0, 10)
+    Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    Layout.Parent = Scroll
+
+    -- Toggle Creator
+    local function createToggle(labelText, default, callback)
+        local Btn = Instance.new("TextButton")
+        Btn.Size = UDim2.new(1, 0, 0, 50)
+        Btn.BackgroundColor3 = Color3.fromRGB(28, 26, 44)
+        Btn.Text = ""
+        Btn.AutoButtonColor = false
+        Btn.Parent = Scroll
+
+        local BtnCorner = Instance.new("UICorner")
+        BtnCorner.CornerRadius = UDim.new(0, 10)
+        BtnCorner.Parent = Btn
+
+        local BtnStroke = Instance.new("UIStroke")
+        BtnStroke.Color = Color3.fromRGB(80, 60, 160)
+        BtnStroke.Thickness = 1
+        BtnStroke.Transparency = 0.35
+        BtnStroke.Parent = Btn
+
+        local Label = Instance.new("TextLabel")
+        Label.Size = UDim2.new(1, -75, 1, 0)
+        Label.Position = UDim2.new(0, 14, 0, 0)
+        Label.BackgroundTransparency = 1
+        Label.Text = labelText
+        Label.TextColor3 = Color3.fromRGB(230, 220, 255)
+        Label.TextSize = 14
+        Label.Font = Enum.Font.GothamMedium
+        Label.TextXAlignment = Enum.TextXAlignment.Left
+        Label.Parent = Btn
+
+        local Switch = Instance.new("Frame")
+        Switch.Size = UDim2.new(0, 46, 0, 24)
+        Switch.Position = UDim2.new(1, -56, 0.5, -12)
+        Switch.BackgroundColor3 = default and Color3.fromRGB(130, 90, 255) or Color3.fromRGB(45, 45, 65)
+        Switch.BorderSizePixel = 0
+        Switch.Parent = Btn
+
+        local SwitchCorner = Instance.new("UICorner")
+        SwitchCorner.CornerRadius = UDim.new(0, 12)
+        SwitchCorner.Parent = Switch
+
+        local Knob = Instance.new("Frame")
+        Knob.Size = UDim2.new(0, 18, 0, 18)
+        Knob.Position = default and UDim2.new(1, -22, 0.5, -9) or UDim2.new(0, 4, 0.5, -9)
+        Knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+        Knob.BorderSizePixel = 0
+        Knob.Parent = Switch
+
+        local KnobCorner = Instance.new("UICorner")
+        KnobCorner.CornerRadius = UDim.new(0, 9)
+        KnobCorner.Parent = Knob
+
+        local state = default
+
+        local function updateVisual()
+            TweenService:Create(Switch, TweenInfo.new(0.2), {
+                BackgroundColor3 = state and Color3.fromRGB(130, 90, 255) or Color3.fromRGB(45, 45, 65)
+            }):Play()
+            TweenService:Create(Knob, TweenInfo.new(0.2), {
+                Position = state and UDim2.new(1, -22, 0.5, -9) or UDim2.new(0, 4, 0.5, -9)
+            }):Play()
+        end
+
+        Btn.MouseButton1Click:Connect(function()
+            state = not state
+            updateVisual()
+            if callback then callback(state) end
+        end)
+
+        return Btn
+    end
+
+    -- Toggles
+    createToggle("Auto Daily Quest", Config.AutoDaily, function(v)
+        Config.AutoDaily = v
+    end)
+
+    createToggle("Auto UGC Quest", Config.AutoUgc, function(v)
+        Config.AutoUgc = v
+    end)
+
+    createToggle("Anti AFK", Config.AntiAFK, function(v)
+        Config.AntiAFK = v
+    end)
+
+    -- Status Label
+    local Status = Instance.new("TextLabel")
+    Status.Size = UDim2.new(1, 0, 0, 30)
+    Status.BackgroundTransparency = 1
+    Status.Text = "Status: Running ✅"
+    Status.TextColor3 = Color3.fromRGB(160, 255, 190)
+    Status.TextSize = 12
+    Status.Font = Enum.Font.GothamMedium
+    Status.Parent = Scroll
+
+    -- Drag Support
+    local dragging = false
+    local dragStart, startPos
+    TitleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = input.Position
+            startPos = Main.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Position - dragStart
+            Main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    -- Minimize
+    local minimized = false
+    MinBtn.MouseButton1Click:Connect(function()
+        minimized = not minimized
+        TweenService:Create(Main, TweenInfo.new(0.25), {
+            Size = minimized and UDim2.new(0, 340, 0, 52) or UDim2.new(0, 340, 0, 440)
+        }):Play()
+        Scroll.Visible = not minimized
+    end)
+
+    return ScreenGui
+end
+
+createNaraUI()
+print("[Nara UI] Auto features aktif! 🚀")
